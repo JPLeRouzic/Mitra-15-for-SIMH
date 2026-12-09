@@ -66,6 +66,9 @@ I am planning to reconstruct CII's MTR (Real-Time Monitor) from a hexadecimal du
 
 Within the SIMH monitor, you can then load memory, examine registers, and execute Mitra-15 programs.
 
+## User documentation
+It is in the /docs folder: mitra_doc.docx
+
 ## Acknowledgments
 
 Many thanks to:
