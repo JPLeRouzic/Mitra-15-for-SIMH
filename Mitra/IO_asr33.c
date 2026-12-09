@@ -106,6 +106,8 @@ All devices will follow the same integration pattern, they provide:
  *
  * On read stop (compare character reached), R9 gets number of unread bytes,
  * R11 bits 7-15 get the last character.
+ *
+ * Interrupt number is 10
  */
  
 /*
@@ -164,7 +166,7 @@ cpu_state.reg_Work_MAE compare char (bits 8-15) + data (bits 0-7)
 #endif
 
 /* Interrupt level for ASR33 */
-#define ASR33_INT_LEVEL      6 // From MESTRALLET's thesis
+#define ASR33_INT_LEVEL      6 // From MESTRALLET's thesis but Mitra-125 quick reference card tells it's 10 (decimal)
 
 /* Memory Access Functions (defined in mitra_cpu.h) */
 extern t_value read_word(t_addr va);
@@ -246,7 +248,7 @@ t_stat asr33_detach(UNIT *unit)
 
 static void asr_interrupt(void)
 {
-    // Set bitmap for pending interruptions for interrupt 6 (typical interrupt level for ASR33)
+    // Set bitmap for pending interruptions for typical interrupt level for ASR33
     cpu_state.intrpt_pending |= 1u << ASR33_INT_LEVEL;
     io_interrupt_dispatch(cpu_state.intrpt_pending, false);
 }
@@ -436,8 +438,9 @@ int asr33_poll(void)
 
         	// sim_printf("[asr33_poll] 1 write this byte:  %#05x, at address = %#05x", c, asr_state.mem_addr);
         	// A real ASR-33 prints what the keyboard sends. 
-        	// sim_putchar(c & 0x7F);       /* echo as plain ASCII */
-        	sim_printf("%c", c);
+        	sim_putchar(c & 0x7F);       /* echo as plain ASCII */
+        	// sim_printf("%c", c);
+        	// sim_printf() writes directly to stdout, bypassing SIMH's console routing, logging, and flow control. 
 		write_byte(asr_state.mem_addr, ch);
 		asr_state.mem_addr++;
 		asr_state.bytes_left--;
@@ -504,6 +507,7 @@ int asr33_poll(void)
     } else if (asr_state.mode == 3) {
         /* ---------- WRITE path (keyboard output) ---------- */
         uint8 ch = read_byte(asr_state.mem_addr);
+        // sim_printf("%c", ch); done below with sim_putchar()
         asr_state.last_char = ch;
         asr_state.mem_addr++;
         asr_state.bytes_left--;
@@ -590,19 +594,15 @@ t_stat asr33_reset(DEVICE *dptr)
  * This uses the WD/RD instruction path (asr33_wd / asr33_rd)
  * not front panel's INI microprogram.
  
- Why this makes the boot succeed
-
-Traced step by step against logs and the mitra_boot.txt image:
 Step	After patch
-asr33_boot() loads 128 bytes	bytes 0x00–0x7F written, incl. CPT[6]=0x0014 at 0x06/0x0C and M[5]=0 at 0x0A
-cpu_reset()	P=0, MS=1, MA=0, level=0, intrpt_pending=0
-asr_interrupt()	intrpt_pending = 0x40, io_interrupt_dispatch sets reg_8 = 12
-get_BOOT_ENTRY_ADDR()	get_highest_interrupt() → 6, cpt_lookup(6) → 0x0014 (via byte 0x0C), context load yields P=0x0022, L=0, G=0, MS=1, current interrupt level=6, intrpt_pending=0
-cpu_running = 1	SIMH starts executing at 0x0022 (LDA DG #0x0E)
-Primary runs its poll loop (LDR R9 / BAZ / BRU)	WD starts ASR‑33 tape read; reg_cnt_MAE decrements via asr_state.bytes_left and becomes 0 at completion → A becomes 0 → BAZ to 0x36 (BRU SEC_ENTRY) → jumps to 0x0100
-Secondary	F408 (STM) masks interrupts; then prints the greeting, LISTEN loop, etc.
-
-After boot, when a subsequent tape read completes, asr_interrupt() re‑raises level 6, but current interrupt level is already 6 so 6 > 6 is false and sim_instr() does not re‑accept it — the primary/secondary polling code (LDR R9; BAZ/BCF …) is what terminates the transfer, exactly as the boot image intends.
+- asr33_boot() loads 128 bytes	bytes 0x00–0x7F written, incl. CPT[6]=0x0014 at 0x06/0x0C and M[5]=0 at 0x0A
+- cpu_reset()	P=0, MS=1, MA=0, level=0, intrpt_pending=0
+- asr_interrupt()	intrpt_pending = 0x40, io_interrupt_dispatch sets reg_8 = 12
+- get_BOOT_ENTRY_ADDR()	get_highest_interrupt() → 6, cpt_lookup(6) → 0x0014 (via byte 0x0C), context load yields P=0x0022, L=0, G=0, MS=1, current interrupt level=6, intrpt_pending=0
+- cpu_running = 1	SIMH starts executing at 0x0022 (LDA DG #0x0E)
+- Primary runs its poll loop (LDR R9 / BAZ / BRU)	WD starts ASR‑33 tape read; reg_cnt_MAE decrements via asr_state.bytes_left and becomes 0 at completion → A becomes 0 → BAZ to 0x36 (BRU SEC_ENTRY) → jumps to 0x0100
+- Secondary	F408 (STM) masks interrupts; then prints the greeting, LISTEN loop, etc.
+- After boot, when a subsequent tape read completes, asr_interrupt() re‑raises level 6, but current interrupt level is already 6 so 6 > 6 is false and sim_instr() does not re‑accept it — the primary/secondary polling code (LDR R9; BAZ/BCF …) is what terminates the transfer, exactly as the boot image intends.
  *
  */
 t_stat asr33_boot(int32 unit_num, DEVICE *dptr)
@@ -641,9 +641,8 @@ t_stat asr33_boot(int32 unit_num, DEVICE *dptr)
     sim_printf("\n[asr33_boot() 3]");
     
     while ((c = fgetc(asr_state.image)) == ASR33_LEADER_BYTE) {
-    
-    sim_printf("\n[asr33_boot() 4] c = %#05x", c);
-        ;	// <- not a glitch!
+//    sim_printf("\n[asr33_boot() 4] c = %#05x", c);
+//        ;	// <- not a glitch!
         }
 
     if (c == EOF)
@@ -668,7 +667,6 @@ t_stat asr33_boot(int32 unit_num, DEVICE *dptr)
             break;
         write_byte(addr++, (uint8)c);
     }
-// exit(-1);
     /* Reset the controller and CPU exactly as a hardware reset/boot
        would, then transfer control to the freshly loaded code. */
     asr33_reset(dptr);
@@ -680,7 +678,6 @@ t_stat asr33_boot(int32 unit_num, DEVICE *dptr)
      * Accepting this interrupt is how we get the CPU to start in master
      * mode at the primary bootstrap. */
     asr_interrupt();
-    sim_printf("\nPlop");
     get_BOOT_ENTRY_ADDR(); // get registers and condition codes from task context
     cpu_state.cpu_running = 1;
 
@@ -693,7 +690,7 @@ t_stat asr33_boot(int32 unit_num, DEVICE *dptr)
 
 /* Unit definition */
 UNIT asr_unit = {
-    UDATA(&asr_svc, UNIT_ATTABLE | UNIT_RO, 0)
+    UDATA(&asr_svc, UNIT_ATTABLE | UNIT_DISABLE | UNIT_RO, 0)
 };
 
 /* Register definitions - using asr_state variables */

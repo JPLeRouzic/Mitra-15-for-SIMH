@@ -33,7 +33,7 @@ AVS2:
 	3B: AD
 	3C: CM
 	3D: AP
-	3register register E: ME
+	3E: ME
 
 AD: Address -2 of the first word to transfer.
 
@@ -156,6 +156,8 @@ All devices will follow the same integration pattern, they provide:
  *
  * Status RD (E=3):
  *   bits 0-1 (ER): 00=no error, 01=bad address/protected, 02=rhythm error, 03=not ready
+ *
+ * Interrupt number is probably 15 (mini carttridge?)
  */
 
 #include "mitra_defs.h"

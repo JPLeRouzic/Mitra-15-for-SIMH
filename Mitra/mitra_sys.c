@@ -38,6 +38,7 @@ t_stat asr33_reset(DEVICE *dptr);
 t_stat boot_from_asr33(UNIT *uptr);
 
 extern DEVICE cpu_dev;
+// extern DEVICE iop_dev;
 extern DEVICE panel_dev;
 extern DEVICE dri_dev;
 extern DEVICE sagem_dev;
@@ -46,6 +47,7 @@ extern DEVICE ptr_dev;
 extern DEVICE ptp_dev;
 extern DEVICE cdr_dev;
 extern DEVICE lp_dev;
+// extern DEVICE mt_dev;
 extern DEVICE rtc_dev;
 
 extern REG cpu_reg[];
@@ -53,6 +55,7 @@ extern REG cpu_reg[];
 /* CPU state is declared extern in mitra_cpu.h */
 extern CPU_STATE cpu_state;
 extern int susp_stack_ptr;
+int dump(void *myStruct, long size);
 
 /* ========== SIMH Required Variables ========== */
 
@@ -73,15 +76,17 @@ int32 sim_emax = 1;
 /* sim_devices: Array of pointers to simulated devices */
 DEVICE *sim_devices[] = {
     &cpu_dev,
+//    &iop_dev, future implementation
     &panel_dev,
     &rtc_dev,
     &dri_dev,
-//    &sagem_dev,
+//    &sagem_dev, future implementation
     &ptr_dev,
     &ptp_dev,
     &asr_dev,
     &lp_dev,
     &cdr_dev,
+//    &mt_dev, future implementation
     NULL
 };
 
@@ -187,7 +192,8 @@ t_stat parse_sym(CONST char *cptr, t_addr addr, UNIT *uptr, t_value *val, int32 
     int i;
     
     /* Skip leading whitespace */
-    while (isspace(*p)) p++;
+    while (isspace(*p)) 
+    	p++;
     
     /* Check for register names */
     if (isalpha(*p)) {
@@ -237,15 +243,31 @@ t_stat parse_sym(CONST char *cptr, t_addr addr, UNIT *uptr, t_value *val, int32 
         return SCPE_ARG;
     }
     
-    /* Parse as numeric address */
-    {
-        t_stat r = SCPE_OK;
-        *val = (t_value)get_uint(p, 16, 0xFFFF, &r);
-        return r;
-    }
+    /* Parse numeric fields */
+    t_stat r = SCPE_OK;
+    uint32 radix;
+
+    /* Determine the input radix from the command-line switches.
+     * This follows the same priority as SIMH's internal GET_RADIX:
+     * -o (octal) > -d (decimal) > -h (hex) > default. */
+    if (sim_switches & SWMASK('O'))
+        radix = 8;
+    else if (sim_switches & SWMASK('D'))
+        radix = 10;
+    else if (sim_switches & SWMASK('H'))
+        radix = 16;
+    else
+        radix = 16;   /* keep 16 as the Mitra default for addresses */
+
+    *val = (t_value)get_uint(p, radix, 0xFFFF, &r);
+    return r;
 }
 
-/* fprint_sym: Print symbolic output (disassemble instruction) */
+/* fprint_sym: Print symbolic output
+    - Default Behavior: If the switch is absent, fprint_sym will proceed with its current logic and disassemble the instruction.
+
+    - Data Mode: If the switch is present, fprint_sym will skip disassembly and instead call a standard formatting function (like fprint_val) to display the raw value. The radix for this display (octal, decimal, hex) can be determined by the other switches (-o, -d, -h) that you have already planned to implement.
+*/
 t_stat fprint_sym(FILE *of, t_addr addr, t_value *val, UNIT *uptr, int32 sw) {
     uint16 inst;
     int mode, opcode;
@@ -261,7 +283,27 @@ t_stat fprint_sym(FILE *of, t_addr addr, t_value *val, UNIT *uptr, int32 sw) {
     } else {
         inst = *val & 0xFFFF;
     }
-    
+
+    /* Check for a dedicated data-mode switch (e.g., -M for Memory) */
+    if (sim_switches & SWMASK('M')) {
+	    /* If found, we want a raw data display, not disassembly.
+	     * The radix (octal, decimal, hex) is handled by fprint_val
+	     * based on the other switches (-o, -d, -h) or the device's default. */
+	    
+	    /* Determine the radix from switches, with a sensible default */
+	    uint32 radix = 16; // Default for Mitra
+	    if (sim_switches & SWMASK('O')) radix = 8;
+	    else if (sim_switches & SWMASK('D')) radix = 10;
+	    else if (sim_switches & SWMASK('H')) radix = 16;
+
+	    /* Use the standard SIMH helper to print the value.
+	     * 'inst' is the value you already fetched from memory. */
+	    fprint_val(of, (t_value)inst, radix, 16, PV_RZRO); 
+	    
+	    return SCPE_OK;
+	}
+
+    /* --- If the -M switch is not present, proceed with normal disassembly --- */
     mode = (inst >> 13) & 0x07;
     opcode = (inst >> 8) & 0x1F;
     disp = inst & 0x00FF;
@@ -446,64 +488,6 @@ static int get_opcode(uint16 inst) {
     return (inst >> 8) & 0x1F;
 }
 
-/* Decode instruction and print to file */
-void fprint_inst(FILE *of, uint16 inst, uint16 addr) {
-    int mode = get_mode(inst);
-    int opcode = get_opcode(inst);
-    uint16 disp = inst & 0x00FF;
-    uint16 hexcode = inst & 0xF000;
-    const char *opname = NULL;
-    const char *modename = (mode < 8) ? mode_names[mode] : "??";
-    
-    /* Determine instruction group and get opcode name */
-    switch (hexcode) {
-        case 0x0000:
-        case 0x4000:
-        case 0x6000:
-        case 0x8000:
-        case 0xA000:
-        case 0x2000:
-            /* Group 1 instructions */
-            if (opcode < 16) opname = group1_opnames[opcode];
-            break;
-        case 0x1000:
-        case 0x5000:
-        case 0x7000:
-        case 0x9000:
-        case 0xB000:
-        case 0x3000:
-        case 0xE000:
-        case 0xF000:
-            /* Group 2 or system instructions */
-            if (opcode < 16) opname = group2_opnames[opcode];
-            break;
-        case 0xC000:
-        case 0xD000:
-            /* Branch instructions */
-            switch (opcode & 0x07) {
-                case 0: opname = "BCT"; break;
-                case 1: opname = "BRX"; break;
-                case 2: opname = "BOT"; break;
-                case 3: opname = "BCF"; break;
-                case 4: opname = "BAN"; break;
-                case 5: opname = "BAZ"; break;
-                case 6: opname = "BOF"; break;
-                case 7: opname = "BRU"; break;
-            }
-            break;
-    }
-    
-    if (opname) {
-        if (disp) {
-            fprintf(of, "%s\t%s\t#%03x", opname, modename, disp);
-        } else {
-            fprintf(of, "%s\t%s", opname, modename);
-        }
-    } else {
-        fprintf(of, "??\t%04X", inst);
-    }
-}
-
 /* ========== Symbol Table (for debug) ========== */
 
 /* Simple symbol table support */
@@ -623,9 +607,9 @@ t_stat sim_shutdown(void) {
 t_stat sim_help(FILE *of, DEVICE *dptr, UNIT *uptr, int32 flag, const char *cptr) {
     fprintf(of, "Mitra 15/30 Simulator\n\n");
     fprintf(of, "Commands:\n");
-    fprintf(of, "  LOAD <file>    - Load binary paper tape format\n");
     fprintf(of, "  BOOT           - Boot from default device\n");
     fprintf(of, "  GO             - Start execution\n");
+    fprintf(of, "  SHOW CPU           - Show the amount of memory\n");
     fprintf(of, "  EXAMINE/DEPOSIT - Examine/deposit memory or registers\n");
     return SCPE_OK;
 }
@@ -678,7 +662,3 @@ int dump(void *myStruct, long size)
 }
 
 
-/* ========== Main Entry Point ========== */
-
-/* The main function is provided by SIMH */
-/* This file just provides the interface */

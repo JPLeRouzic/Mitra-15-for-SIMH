@@ -86,6 +86,8 @@ All devices will follow the same integration pattern, they provide:
 /*
  * FAST PRINTER (Imprimante Rapide) – MITRA-15
  *
+ * Interrupt is 8
+ *
  * Registers:
  *   &20 – address register (buffer address)
  *   &21 – byte count

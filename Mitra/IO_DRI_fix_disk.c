@@ -24,11 +24,36 @@
 /* 
 * DRI Disk 
 
+DRI disk unit is a system of two magnetic plates, the one below is fixed: It cannot be removed. 
+The upper one plate is mobile and looks like a cartridge.
+
+There are two options to format it:
+- Either it is a format specified by hardware
+- Or it can be specified by software
+
 256 bytes per sector.
 24 sectors per track.
-2 tracks per cylinder.
-203 cylinders per unit.
+2 tracks per cylinder. 
+203 cylinders per unit. Another document tells it is 408?
 
+Registers (memory‑mapped):
+   &39 ADM   : memory address -2 (words)
+   &3A NSNM  : number of words to transfer
+   &3C ADS   : disk address (cylinder, head, sector, drive)
+   &3E ADR   : always 0
+
+WD E=3 : select unit (A left byte &80=unit0, &40=unit1) and operation (right byte &80=write, &00=read, &F0=compare)
+WD E=5 : rest (A=&80)
+WD E=&15: start transfer (A=ADS)
+
+RD E=&15: read status word
+   bit12: memory protection violation
+   bits10‑11: hard malfunction
+   bit9: not operational
+   bit8: hard malfunction
+   bits6‑7: transfer error
+   bit3: error summary
+   
 Track Registers
 	&39 ADM
 	&3A NSNM or CM
@@ -48,7 +73,7 @@ ADS
           |      piste               |									 
           |--+--+--+--+--+--+--+--+--|
 
-Track: The number of the track to be read or written.
+Track/piste: The number of the track to be read or written.
 Sector: The sector number - 1 modulo 24.
 T: Head
 
@@ -57,13 +82,13 @@ T: Head
 
 D:
 
-	0: Removable disk
-	1: Fixed disk
+	0: Removable disk	// The upper part
+	1: Fixed disk		// The lower part
 
 Example:
 
 	Track 1, Sector 4, ADS = &46
-	Track 1, Sector 0, ADS = &68
+	Track 1, Sector 0, ADS = &68 most probably wrong! sector 52, head 0
 
 After the transfer, the progress bar is stored in ADS;
 
@@ -122,24 +147,6 @@ Status word returned to A
 		0: No error.
 		1: Error.
 
-Registers (memory‑mapped):
-   &39 ADM   : memory address -2 (words)
-   &3A NSNM  : number of words to transfer
-   &3C ADS   : disk address (cylinder, head, sector, drive)
-   &3E ADR   : always 0
-
-WD E=3 : select unit (A left byte &80=unit0, &40=unit1) and operation (right byte &80=write, &00=read, &F0=compare)
-WD E=5 : rest (A=&80)
-WD E=&15: start transfer (A=ADS)
-
-RD E=&15: read status word
-   bit12: memory protection violation
-   bits10‑11: hard malfunction
-   bit9: not operational
-   bit8: hard malfunction
-   bits6‑7: transfer error
-   bit3: error summary
-   
 All devices will follow the same integration pattern, they provide:
 	 _wd and _rd handlers, 
 	 a _poll function for asynchronous transfers, (not used 
@@ -177,6 +184,8 @@ All devices will follow the same integration pattern, they provide:
  *   bit8 – hard malfunction
  *   bits6‑7 – transfer error
  *   bit3 – error summary (1=error)
+ *
+ * Interrupt number is probably 26
  */
 
 #include "mitra_defs.h"
@@ -189,9 +198,16 @@ All devices will follow the same integration pattern, they provide:
 #include <stdbool.h>
 
 /* ====================================================================== */
-/* Geometry & Constants                                                   */
-/* ====================================================================== */
-#define DRI_SECTOR_SIZE         256
+/* Geometry & Constants                                                   
+         0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15
+       +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+ A     |  |     cylindre          | T|    secteur   |D |
+       +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+          |      piste               |									 
+          |--+--+--+--+--+--+--+--+--|
+
+* ======================================================================= */
+#define DRI_SECTOR_SIZE         256	// Per P. Chour doc 256 bytes per sector
 #define DRI_WORDS_PER_SECTOR    (DRI_SECTOR_SIZE / 2)   /* 128 words */
 #define DRI_SECTORS_PER_TRACK   24
 #define DRI_TRACKS_PER_CYL      2
@@ -211,22 +227,21 @@ All devices will follow the same integration pattern, they provide:
 
 /* Status Word Bits (as per documentation)
          0     1    2   3    4     5    6    7    8   9    10   11   12 
-       +----+----+----+----+----+----+----+----+----+----+----+----+----+
-  A    | 01   02   03   E    M1   M2   RT  EPL  INC   OPE  ECA      VPE | 
-       +----+----+----+----+----+----+----+----+----+----+----+----+----+
+       +----+----+----+----+----+----+----+----+----+----+----+----+-----+
+  A    | 01   02   03   E  |  M1  M2   RT  EPL | INC  OPE  ECA     | VPE | 
+       +----+----+----+----+----+----+----+----+----+----+----+----+-----+
  */
 #define DRI_STS_PHASE_MASK      0xE000  /* Bits 0-2: Phase (0-7) */
 #define DRI_STS_E               0x1000  /* Bit 3: Error summary */
-#define DRI_STS_MODE_MASK       0x0C00  /* Bits 4-5: Mode (01=Write, 10=Read, 11=Compare) */
+#define DRI_STS_M1              0x0800  /* Bit 4: Hard error 1 4Mode (01=Write, 10=Read, 11=Compare) */
+#define DRI_STS_M2              0x0400  /* Bit 5: Hard error 2 Mode (01=Write, 10=Read, 11=Compare) */
 #define DRI_STS_RT              0x0200  /* Bit 6: Transfer/Rhythm error */
 #define DRI_STS_EPL             0x0100  /* Bit 7: Parity/Read error */
-#define DRI_STS_INC             0x0080  /* Bit 12: Write protect violation */
+#define DRI_STS_INC             0x0080  /* Bit 8: Write protect violation */
 #define DRI_STS_OPE             0x0040  /* Bit 9: Not operational */
-#define DRI_STS_ECA             0x0020  /* Bit 8: Address comparison error */
+#define DRI_STS_ECA             0x0020  /* Bit 10: Address comparison error */
+#define DRI_STS_MAL     	0x0010  /* Bit 11: Hard malfunction ???  */
 #define DRI_STS_VPE             0x0008  /* Bit 12: Write protect violation */
-
-#define DRI_STS_M1              0x0800  /* Bit 10: Hard error 1 */
-#define DRI_STS_M2              0x0400  /* Bit 11: Hard error 2 */
 
 /* Declared in sim_disk.h; forward-declared here to avoid include-path issues */
 extern t_stat sim_disk_set_fmt(UNIT *uptr, int32 val, const char *cptr, void *desc);
@@ -273,6 +288,8 @@ typedef struct {
 /* ========== UNIT Definition ========== */
 #define DRI_CAPACITY (DRI_CYLINDERS * DRI_TRACKS_PER_CYL * DRI_SECTORS_PER_TRACK * DRI_SECTOR_SIZE) /* bytes */
 
+#define DRI_INT_LEVEL 26
+
 UNIT dri_unit[DRI_NUM_UNITS] = {
     { UDATA(NULL, UNIT_FIX | UNIT_ATTABLE | UNIT_DISABLE, DRI_CAPACITY) },
     { UDATA(NULL, UNIT_FIX | UNIT_ATTABLE | UNIT_DISABLE, DRI_CAPACITY) }
@@ -281,13 +298,38 @@ UNIT dri_unit[DRI_NUM_UNITS] = {
 static DRI_UNIT dri_state[DRI_NUM_UNITS];      /* two units */
 static uint32 last_selected = 0;   /* last unit selected by WD E=3 */
 
-/* Convert ADS to logical sector number */
+/* Convert ADS to logical sector number 
+         0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15
+       +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+ A     |  |     cylindre          | T|    secteur   |D |
+       +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+          |      piste               |									 
+          |--+--+--+--+--+--+--+--+--|
+          
+          Track 1, Sector 4 → 0x46
+       +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+ A     |                       | 0  1  0  0| 0  1 1  0 |
+       +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+  
+ A     |  |     cylindre          | T|    secteur   |D |
+       +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+       |                             | 0  0  0  1  1| 0| => sector 3, head 0
+       +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+          
+          Track 1, Sector 0 → 0x68 
+       +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+ A     |                       | 0  1  1  0| 1  0 0  0 |
+       +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+  
+ A     |  |     cylindre          | T|    secteur   |D |
+       +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+       |                         0  1  1  0  1  0  0| 0| => sector 52, head 0
+       +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+*/
 static uint32 ads_to_sector(uint16 ads)
 {
-    /* According to doc: bits 15-7 = cylinder, bit 6 = head, bits 5-1 = sector, bit 0 = drive */
-    uint32 cylinder = (ads >> 7) & 0x1FF;   /* bits 1-9 */
-    uint32 head     = (ads >> 6) & 1;       /* bit 10? Actually T = bit 6 (0‑based) */
-    uint32 sector   = (ads >> 1) & 0x1F;    /* bits 2-6? */
+    /* According to doc: bits 1-8 = cylinder, bit 9 = head, bits 10-14 = sector, bit 15 = drive */
+    uint32 cylinder = (ads >> 7) & 0x0FF;   /* bits 1-8 */
+    uint32 head     = (ads >> 6) & 1;       /* T = bit 9 */
+    uint32 sector   = (ads >> 1) & 0x1F;    /* bits 10-14 */
     return ((cylinder * DRI_TRACKS_PER_CYL + head) * DRI_SECTORS_PER_TRACK + sector);
 }
 
@@ -296,7 +338,7 @@ static uint16 sector_to_ads(uint32 sector, uint16 drive) {
     uint32 cyl = sector / (DRI_TRACKS_PER_CYL * DRI_SECTORS_PER_TRACK);
     uint32 head = (sector / DRI_SECTORS_PER_TRACK) % DRI_TRACKS_PER_CYL;
     uint32 sec = sector % DRI_SECTORS_PER_TRACK;
-    return (cyl << 7) | (head << 6) | (sec << 1) | (drive & 1);
+    return ((cyl << 7) && 0xFF80) | ((head << 6) && 0x0040) | ((sec << 1) && 0x003E) | (drive & 1);
 }
 
 /* ====================================================================== */
@@ -304,8 +346,10 @@ static uint16 sector_to_ads(uint32 sector, uint16 drive) {
 /* ====================================================================== */
 /* Generate a standard interrupt (IT) at the end of transfer */
 static void dri_interrupt(int unit) {
-    uint32 int_req = (1 << (7 + unit));   /* Level 7 for unit0, 8 for unit1 */
-    io_interrupt_dispatch(int_req, false);
+    // Set bitmap for pending interruptions for interrupt 26 (typical interrupt level for DRI)
+    cpu_state.intrpt_pending |= 1u << DRI_INT_LEVEL;
+    io_interrupt_dispatch(cpu_state.intrpt_pending, false);
+
 }
 
 /* Start a transfer on a given unit */
@@ -331,6 +375,9 @@ static void dri_start_transfer(int unit, uint32 mem_addr, uint32 byte_count, uin
     /* Transfer will be done in dri_poll() */
 }
 
+/*
+* dri_poll() is unused while the suspension path is the active one
+*/
 int dri_poll(int unit)
 {
     DRI_UNIT *d = &dri_state[unit];
@@ -433,28 +480,29 @@ t_stat dri_wd(uint16 inst)
 {
     switch (cpu_state.reg_E) {
         /*
-        the spec's unit/operation selection packs two different bytes of A — "left byte" (high byte) selects the unit (&80=unit0, &40=unit1) 
-        and "right byte" (low byte) selects the operation (&80=write, &00=read, &F0=compare).
+        the spec's unit/operation selection packs two different bytes of A — "left byte" selects the unit (&80=unit0, &40=unit1) 
+        and "right byte" selects the operation (&80=write, &00=read, &F0=compare).
 	*/
-        case 3:   /* Selection */
-            if (((cpu_state.reg_A >> 8) & 0xFF) & 0x80) {
-                last_selected = 0;
-                dri_state[0].operation = (cpu_state.reg_A & 0x0080) ? 1 : 0; /* write if bit7 set */
-            } else if (((cpu_state.reg_A >> 8) & 0xFF) & 0x40) {
-                last_selected = 1;
-                dri_state[1].operation = (cpu_state.reg_A & 0x0080) ? 1 : 0;
-            } else {
-                return SCPE_IOERR;
-            }
-            /* Right byte controls operation */
-            if ((cpu_state.reg_A & 0xFF) == 0x80) 
-            	dri_state[last_selected].operation = 1;  /* write */
-            else 
-            if ((cpu_state.reg_A) == 0xF0) 
-            	dri_state[last_selected].operation = 2; /* compare */
-            else 
-            	dri_state[last_selected].operation = 0;  /* read */
-            break;
+	case 3:   /* Selection */
+	    {
+		uint8 left_byte = (cpu_state.reg_A >> 8) & 0xFF;
+		uint8 right_byte   =  cpu_state.reg_A       & 0xFF;
+
+		if (left_byte & 0x80)
+		    last_selected = 0;
+		else if (left_byte & 0x40)
+		    last_selected = 1;
+		else
+		    return SCPE_IOERR;
+
+		if (right_byte == 0x80)
+		    dri_state[last_selected].operation = 1;   /* write   */
+		else if (right_byte == 0xF0)
+		    dri_state[last_selected].operation = 2;   /* compare */
+		else
+		    dri_state[last_selected].operation = 0;   /* read    */
+	    }
+	    break;
         case 5:   /* FIXME
         * Control / Reset 
         * §2.3.2.3, WD E=5, A=&2000, "Retour des têtes à zéro") and the write-protect 3-command sequence (§2.1.8) are not implemented; 
@@ -564,9 +612,9 @@ void dri_suspension_handler(int unit) {
             {
                 uint32 mem_addr = adm + 2; /* ADM is buffer address - 2 */
                 uint32 offset = sector * DRI_SECTOR_SIZE;
-                
+		uint8  buf[DRI_SECTOR_SIZE];
+		             
                 if (d->operation == 1) { /* Write */
-                    uint8 buf[DRI_SECTOR_SIZE];
                     for (int i = 0; i < DRI_WORDS_PER_SECTOR; i++) {
                         uint16 w = read_word(mem_addr + i);
                         buf[i*2]     = (w >> 8) & 0xFF;
@@ -574,16 +622,32 @@ void dri_suspension_handler(int unit) {
                     }
                     fseek(d->image, offset, SEEK_SET);
                     fwrite(buf, 1, DRI_SECTOR_SIZE, d->image);
-                } else { /* Read / Compare */
-                    uint8 buf[DRI_SECTOR_SIZE];
-                    fseek(d->image, offset, SEEK_SET);
-                    fread(buf, 1, DRI_SECTOR_SIZE, d->image);
-                    for (int i = 0; i < DRI_WORDS_PER_SECTOR; i++) {
-                        uint16 w = (buf[i*2] << 8) | buf[i*2 + 1];
-                        write_word(mem_addr + i, w);
-                    }
-                }
+                } 
+		else if (d->operation == 2) {     /* Compare */
+		if (fseek(d->image, offset, SEEK_SET) != 0 ||
+		    fread(buf, 1, DRI_SECTOR_SIZE, d->image) != DRI_SECTOR_SIZE) {
+		    dri_set_error(unit, DRI_STS_EPL);
+		    return;
+		}
+		for (int i = 0; i < DRI_WORDS_PER_SECTOR; i++) {
+		    uint16 w     = ((uint16)buf[i*2] << 8) | buf[i*2 + 1];
+		    uint16 mem_w = read_word(mem_addr + i);
+		    if (w != mem_w) {
+		        dri_set_error(unit, DRI_STS_ECA);   /* address comparison error */
+		        return;
+		    }
+		}
+	    }
                 
+	    else {                            /* Read */
+		fseek(d->image, offset, SEEK_SET);
+		fread(buf, 1, DRI_SECTOR_SIZE, d->image);
+		for (int i = 0; i < DRI_WORDS_PER_SECTOR; i++) {
+		    uint16 w = ((uint16)buf[i*2] << 8) | buf[i*2 + 1];
+		    write_word(mem_addr + i, w);
+		}
+	    }
+
                 /* Update ADM for next sector */
                 write_word(DRI_REG_ADM, mem_addr + DRI_WORDS_PER_SECTOR - 2);
             }
@@ -652,8 +716,6 @@ t_stat dri_reset(DEVICE *dptr) {
  * read the first physical sector (cylinder 0, head 0, sector 0) of the
  * selected DRI unit into low memory, then transfer control to it.
  *
- * IMPORTANT: DRI_BOOT_LOAD_ADDR and DRI_BOOT_ENTRY_ADDR below are conventional defaults. 
- * They are NOT confirmed against a documentation.
  */
 #define DRI_BOOT_LOAD_ADDR   0      /* memory address the boot sector loads at */
 
@@ -662,8 +724,11 @@ t_stat dri_boot(int32 unit_num, DEVICE *dptr)
     UNIT *uptr;
     uint8 buf[DRI_SECTOR_SIZE];
     uint32 i;
+
     size_t nread;
 
+    sim_printf("\n[dri_boot() 1] unit_num = %#05x", unit_num);
+    
     if (unit_num < 0 || unit_num >= DRI_NUM_UNITS)
         return SCPE_NXDEV;
 
@@ -678,19 +743,28 @@ t_stat dri_boot(int32 unit_num, DEVICE *dptr)
     /* Make sure no transfer left running from a previous op */
     dri_state[unit_num].active = false;
 
+    /* Make sure asr_state.image points at the file */
+    dri_state[unit_num].image = uptr->fileref;
+
     /* Rewind to the very first sector of the image and read it */
     if (fseek(dri_state[unit_num].image, 0, SEEK_SET) != 0)
         return SCPE_IOERR;
 
+    sim_printf("\n[dri_boot() 3]");
+   
     memset(buf, 0, sizeof(buf));
     nread = fread(buf, 1, DRI_SECTOR_SIZE, dri_state[unit_num].image);
     if (nread == 0)
         return SCPE_IOERR;
 
+    sim_printf("\n[dri_boot() read %#05x from disk", nread);
+    
     /* Copy the boot sector into memory byte by byte */
     for (i = 0; i < (uint32)nread; i++)
         write_byte(DRI_BOOT_LOAD_ADDR + i, buf[i]);
 
+    sim_printf("\n[dri_boot() wrote %#05x to memory", nread);
+    
     /* Remember which drive booted, as a real front panel would */
     last_selected = (uint32)unit_num;
 

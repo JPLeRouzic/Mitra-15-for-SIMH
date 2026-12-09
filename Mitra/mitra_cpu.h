@@ -41,19 +41,21 @@
 #define HIST_NOEA       0x40000000
 
 /* Unit flags 
-* Define as (1 << (UNIT_V_UF + n)) so they don’t collide with SIMH’s own low flag bits.
-#define UNIT_MSIZE      (1 << (UNIT_V_UF + 0)
-#define UNIT_EXTINS     (1 << (UNIT_V_UF + 1)
-#define UNIT_FP         (1 << (UNIT_V_UF + 2)
-#define UNIT_MULDIV     (1 << (UNIT_V_UF + 3)
-#define UNIT_HSINT      (1 << (UNIT_V_UF + 4)
+ * Define as (1 << (UNIT_V_UF + n)) so they don’t collide with SIMH’s own low flag bits.
+ * Custom flags must use the user-flag area (bit 16+)
 */
+#define UNIT_MSIZE      (1 << (UNIT_V_UF + 0))
+#define UNIT_EXTINS     (1u << (UNIT_V_UF + 1))
+#define UNIT_FP         (1u << (UNIT_V_UF + 2))
+#define UNIT_MULDIV     (1u << (UNIT_V_UF + 3))
+#define UNIT_HSINT      (1u << (UNIT_V_UF + 4))
+/*
 #define UNIT_MSIZE      (0x8000)
 #define UNIT_EXTINS     (0x4000)
 #define UNIT_FP         (0x2000)
 #define UNIT_MULDIV     (0x1000)
 #define UNIT_HSINT      (0x0800)
-
+*/
 /* Memory sizes (in words) */
 #define MEM_4K          4096
 #define MEM_8K          8192
@@ -211,8 +213,8 @@ typedef struct {
     int cpu_running; /* 1 = running, 0 = stopped */
     int interrupts_enabled;
     int routing_enabled;
-	uint16 panel_addr_lights;
-	uint16 panel_data_lights;
+    uint16 panel_addr_lights;
+    uint16 panel_data_lights;
     /* Suspension stack - 4 levels deep */
     SuspContext SuspensionStack[SUSP_STACK_DEPTH];
 } CPU_STATE;

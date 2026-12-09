@@ -58,6 +58,8 @@
  *
  * Transfer is driven by cdr_poll(), which is called from the common
  * I/O poll loop.  Completion (or error) raises an interrupt.
+ *
+ * Interrupt number is 9
  */
 
 #include "mitra_defs.h"

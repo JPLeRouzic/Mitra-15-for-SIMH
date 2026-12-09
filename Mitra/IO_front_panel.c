@@ -22,6 +22,20 @@
  * DEALINGS IN THE SOFTWARE.
  */
 /*
+
+Keys to load programs from devices:
+
+Devices			| Keys 16 to 19	|	other keys
+card reader		| 0 0 0 1	| none
+Disk Sagem		| 0 0 1 0	| none
+Disk DRI		| 0 0 1 1	| Keys 13, 14, 15 are unit number
+Magnetic tape		| 0 1 0 0	| Keys 8, 9, 10 are unit number
+Cartridge/Tape reader	| 0 1 0 1	| none
+IOP			|		| Keys 0 to 7 are the controler number
+					 Keys 8 to 15 are the software unit number
+
+It's not clear but Mitra-125 card says that the interrupt level associated with the front panel is 5.
+
 7- ACCES AU PUPITRE :
 
 1) Lecture des clés dans A :

@@ -139,6 +139,9 @@ All devices will follow the same integration pattern, they provide:
  *
  * PTP RD (E=18):
  *   bits 0-1: err (00=ok, 10=error, 11=stop)
+ *
+ * Punch tape writer interrupt number is 13
+ * Punch tape reader interrupt number is 14
  */
 
 #include "mitra_defs.h"

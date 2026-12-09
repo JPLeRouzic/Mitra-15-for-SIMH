@@ -72,7 +72,7 @@ uint32 xfr_req = 0;                                     /* xfr req */
 uint32 ion = 0;                                         /* int enable */
 uint32 ion_defer = 0;                                   /* int defer */
 uint32 int_req = 0;                                     /* int requests */
-uint32 cpu_mode = NML_MODE;                             /* normal mode */
+uint32 cpu_mode = MODE_MC1;                             /* normal mode */
 uint32 mon_usr_trap = 0;                                /* mon-user trap */
 uint32 bpt;                                             /* breakpoint switches */
 uint32 alert;                                           /* alert dispatch */
@@ -87,7 +87,7 @@ int32 pcq_p = 0;                                        /* PC queue ptr */
 REG *pcq_r = NULL;                                      /* PC queue reg ptr */
 int32 hst_p = 0;                                        /* history pointer */
 int32 hst_lnt = 0;                                      /* history length */
-uint32 hst_exclude = BAD_MODE;                          /* cpu_mode excluded from history */
+uint32 hst_exclude = MODE_EXCL;                          /* cpu_mode excluded from history */
 InstHistory *hst = NULL;                                /* instruction history */
 int32 rtc_pie = 0;                                      /* rtc pulse ie */
 int32 rtc_tps = 60;                                     /* rtc ticks/sec */
@@ -106,7 +106,10 @@ t_stat cpu_ex (t_value *vptr, t_addr addr, UNIT *uptr, int32 sw);
 t_stat cpu_dep (t_value val, t_addr addr, UNIT *uptr, int32 sw);
 t_stat cpu_reset (DEVICE *dptr);
 t_bool cpu_is_pc_a_subroutine_call (t_addr **ret_addrs);
-t_stat cpu_set_size (UNIT *uptr, int32 val, CONST char *cptr, void *desc);
+// t_stat cpu_set_size (UNIT *uptr, int32 val, CONST char *cptr, void *desc);
+t_stat cpu_set_size(UNIT *uptr, int32 val, CONST char *cptr, void *desc);
+
+t_stat cpu_show_size(FILE *st, UNIT *uptr, int32 val, CONST void *desc);
 t_stat cpu_set_hist (UNIT *uptr, int32 val, CONST char *cptr, void *desc);
 t_stat cpu_show_hist (FILE *st, UNIT *uptr, int32 val, CONST void *desc);
 t_stat EaSh (uint32 wd, uint32 *va);
@@ -122,6 +125,7 @@ t_stat rtc_reset (DEVICE *dptr);
 t_stat rtc_set_freq (UNIT *uptr, int32 val, CONST char *cptr, void *desc);
 t_stat rtc_show_freq (FILE *st, UNIT *uptr, int32 val, CONST void *desc);
 int get_highest_interrupt(void);
+t_stat cpu_set_fp(UNIT *uptr, int32 val, CONST char *cptr, void *desc);
 
 extern t_bool io_init (void);
 extern t_stat op_wyim (uint32 inst, uint32 *dat);
@@ -179,16 +183,11 @@ REG cpu_reg[] = {
     { HRDATA(U, cpu_state.U, 16) },
     
     /* Use separate variables for interrupt state instead of struct member */
-//    { HRDATA(INT_LVL, cpu_state.curr_int_lvl, 5) },   is reg_8
     { HRDATA(SUSP_REQ, cpu_state.susp_req_bits, 32) },
     { HRDATA(SUSP_LVL, cpu_state.susp_active_level, 5) },
     { HRDATA(TRP_REQ, cpu_state.trp_req_bits, 16) },
     { HRDATA(CPU_MODE, cpu_state.cpu_mode, 2) },
     
-    { DRDATA(INDLIM, ind_lim, 8), REG_NZ + PV_LEFT },
-    { DRDATA(EXULIM, exu_lim, 8), REG_NZ + PV_LEFT },
-    
-    { HRDATA(WRU, sim_int_char, 8) },
     { HRDATA(PANEL_ADDR, cpu_state.panel_addr_lights, 16) },
     { HRDATA(PANEL_DATA, cpu_state.panel_data_lights, 16) },
     
@@ -198,17 +197,27 @@ REG cpu_reg[] = {
     };
 
 /* 
- * Link these wrappers to your device's MTAB (modifier table) to integrate with the SIMH command parser.
- * Example MTAB entry:
- *   { MTAB_XTD | MTAB_VDV, 0, "ATTACH", "ATTACH", &io_cmd_attach, NULL, NULL, "Attach disk image" }
+ * These wrappers integrate with the SIMH command parser to the device's MTAB (modifier table).
  */
 MTAB cpu_mod[] = {
-	{ UNIT_MSIZE, 4096, NULL,  "4K ",  &cpu_set_size }, // Set size of memory
-	{ UNIT_MSIZE, 8192, NULL,  "8K ",  &cpu_set_size },
-	{ UNIT_MSIZE, 16384, NULL,  "16K ",  &cpu_set_size },
-	{ UNIT_MSIZE, 32768, NULL,  "32K ",  &cpu_set_size },
-	{ MTAB_XTD|MTAB_VDV|MTAB_NMO|MTAB_SHP, 0,  "HISTORY ",  "HISTORY ", &cpu_set_hist,  &cpu_show_hist },
-	{ 0 }
+    { UNIT_MSIZE,  4096, "4K", "4K", &cpu_set_size },
+    { UNIT_MSIZE,  8192, "8K", "8K", &cpu_set_size },
+    { UNIT_MSIZE, 12288, "12K", "12K", &cpu_set_size },
+    { UNIT_MSIZE, 16384, "16K", "16K", &cpu_set_size },
+    { UNIT_MSIZE, 24576, "24K", "24K", &cpu_set_size },
+    { UNIT_MSIZE, 32768, "32K", "32K", &cpu_set_size },
+
+    { MTAB_XTD|MTAB_VDV|MTAB_NMO|MTAB_SHP, 0, "HISTORY", "HISTORY",
+      &cpu_set_hist, &cpu_show_hist, NULL, "Instruction history" },
+    { MTAB_XTD|MTAB_VDV, MODE_MC1, "MC1", NULL, &cpu_set_type, NULL, NULL,
+      "Basic instruction set (Mitra-15/20)" },
+    { MTAB_XTD|MTAB_VDV, MODE_MC2, "MC2", NULL, &cpu_set_type, NULL, NULL,
+      "Extended instruction set (Mitra-15/30)" },
+    { MTAB_XTD|MTAB_VDV, MODE_MC3, "MC3", NULL, &cpu_set_type, NULL, NULL,
+      "IOP instruction set" },
+    { MTAB_XTD|MTAB_VDV, 1, "FP", "NOFP", &cpu_set_fp, NULL, NULL,
+      "Enable/disable floating point" },
+    { 0 }
 };
 
 // For CPU (dummy)
@@ -221,6 +230,17 @@ dib_t cpu_dib = {
     NULL,               // disp (not used for RD/WD)
     0x0,               // dio: The "Mode" this device claims
     io_rwd_m0     	// dio_disp: The handler function
+};
+
+static DEBTAB cpu_deb[] = {
+    { "REG",  DBG_REG,   "register accesses"     },
+    { "CMD",  DBG_CMD,   "SCP command entry"     },
+    { "CPU",  DBG_CPU,   "instruction execution" },
+    { "MEM",  DBG_MEM,   "memory accesses"       },
+    { "IO",   DBG_IO,    "I/O instructions"      },
+    { "INST", DBG_INST,  "instruction trace"     },
+    { "TRAP", DBG_TRAP,  "trap dispatch"         },
+    { NULL,   0,         NULL }
 };
 
 DEVICE cpu_dev = {
@@ -237,21 +257,23 @@ DEVICE cpu_dev = {
 	&cpu_ex, 		// address to examine
 	&cpu_dep, 		// address to deposit
 	&cpu_reset,		// address of reset routine
-	NULL, 			// address of bootstrap routine
-	NULL, 			// address of attach routine
+	NULL, 			// address of bootstrap routine (In the Mitra there is no bootstrapping code at power up, the operator has to use the keyboard)
+	NULL, 			// address of attach routine, the CPU is always attached
 	NULL, 			// address of detach routine
 	&cpu_dib, 			// ctxt: address of VM-specific device context table
-	0,			// device flags
-	0,			// debug control flags
-//	NULL,			// pointer to array of DEBTAB structures
+	DEV_DEBUG,			// device flags
+	DBG_REG | DBG_CMD | DBG_CPU | DBG_MEM | DBG_IO | DBG_INST | DBG_TRAP,			// debug control flags
+	cpu_deb,			// pointer to array of DEBTAB structures
 	NULL,			// address of memory size change routine
 	NULL,			// pointer to logical name string
 	NULL,			// address of help routine
 	NULL,			// address of displaying help
-	NULL,			// address of output of the "SHOW FEATURES"
+	NULL,			// Context available to help routines 
+	NULL,			// Device Description 
+	
 	cpu_breakpoints,	// Breakpoint types supported by the device
 	NULL,			// Device type encoded in the flags field
-	0			// Device unit test routine
+//	0			// Device unit test routine
 	};
 
 /* Clock data structures
@@ -329,13 +351,6 @@ t_stat sim_instr(void) {
                 break;
         }
         
-        /* ----- BREAKPOINT TEST ----- */
-        if (sim_brk_summ &&
-            sim_brk_test(cpu_state.reg_P, SWMASK('E'))) {
-            reason = STOP_IBKPT;          /* or SCPE_STOP */
-            break;
-        }
-        
         sim_interval--;
 
         /* Check for traps.
@@ -391,34 +406,24 @@ t_stat sim_instr(void) {
             
         } else {
             /* Normal instruction fetch */
-            if (sim_brk_summ) {
-            	// We encountered a breakpoint
-                static uint32 bmask[] = {
-                    SWMASK('E') | SWMASK('N'),
-                    SWMASK('E') | SWMASK('M'),
-                    SWMASK('E') | SWMASK('U')
-                };
-                uint32 btyp = sim_brk_test(cpu_state.reg_P, bmask[cpu_state.cpu_mode]);
-                if (btyp) {
-                    if (btyp & SWMASK('E'))
-                        reason = STOP_IBKPT;
-                    else if (btyp & BRK_TYP_DYN_STEPOVER)
-                        reason = STOP_DBKPT;
-                    else switch (btyp) {
-                        case SWMASK('M'):
-                            reason = STOP_MBKPT;
-                            break;
-                        case SWMASK('N'):
-                            reason = STOP_NBKPT;
-                            break;
-                        case SWMASK('U'):
-                            reason = STOP_UBKPT;
-                            break;
-                    }
-                    sim_interval++;
-                    break;
-                }
-            }
+            /* Mode-qualified execute breakpoint: unqualified 'E' always matches;
+	     * 'M' matches in master mode (MS=1), 'U' in slave/user mode (MS=0) 
+	     */
+	    if (sim_brk_summ) {
+		    uint32 btyp = SWMASK('E') | (cpu_state.MS ? SWMASK('M') : SWMASK('U'));
+		    uint32 hit = sim_brk_test(cpu_state.reg_P, btyp);
+		    if (hit) {
+			if (hit & SWMASK('M'))
+			    reason = STOP_MBKPT;
+			else if (hit & SWMASK('U'))
+			    reason = STOP_UBKPT;
+			else
+			    reason = STOP_IBKPT;
+			sim_interval++;
+			break;
+		    }
+		}
+		
             // Normal case, instruction execution 
             cpu_state.trap_P = save_P = cpu_state.reg_P;
             inst = read_word(cpu_state.reg_P);
@@ -501,7 +506,7 @@ t_value read_word(t_addr va) {
     }
     uint16 pa1 = VA_TO_PA(va); // Prepare the code for Mitra-125, 225, etc that have virtual memory
     uint16 pa = pa1  >> 1;	// The address is given for bytes, but M[] is a 16 bits array
-    if (pa >= MAX_MEM_WORDS) {
+    if (pa >= MEMsize) {
         /* Trigger address invalid trap (TRAP_AI) */
         // sim_printf("\n    [MEM] trap in read_word  va=%#010x pa=%#010x  ** OUT OF RANGE ** (MAX_MEM_WORDS=%d) -> TRAP_AI queued",
         //         va, pa, MAX_MEM_WORDS);
@@ -525,7 +530,7 @@ void write_word(t_addr va, t_value val) {
     uint16 pa1 = VA_TO_PA(va);
     uint16 pa = pa1  >> 1;	// The address is given for bytes, but M[] is a 16 bits array
 // sim_printf("\n    Entering write_word()  va=%#010x pa=%d val=%#010x", va, pa, val);
-    if (pa >= MAX_MEM_WORDS) {
+    if (pa >= MEMsize) {
         // sim_printf("\n    [MEM] write_word va=%#010x pa=%d val=%#010x ** OUT OF RANGE ** (MAX_MEM_WORDS=%d) -> TRAP_AI queued",
         //         va, pa, val, MAX_MEM_WORDS);
         cpu_state.trp_req_bits |= (1 << TRAP_AI);
@@ -599,7 +604,6 @@ t_stat cpu_reset(DEVICE * dptr) {
     cpu_state.trp_req_bits = 0;
     cpu_state.trap_pending = FALSE;
     cpu_state.cpu_running = 0;
-    cpu_state.interrupts_enabled = 0;
     cpu_state.panel_addr_lights = 0;
     cpu_state.panel_data_lights = 0;
     panel_reset();
@@ -616,7 +620,8 @@ t_stat cpu_reset(DEVICE * dptr) {
     This would allow the interrupt system to be tested independently of a full OS.
     */
     
-    sim_brk_types = SWMASK('E') | SWMASK('R') | SWMASK('W');;   /* we support execution breakpoints */
+    sim_brk_types = SWMASK('E') |  SWMASK('M') | SWMASK('U') | /* we support execution breakpoints with parameters */
+              SWMASK('R') | SWMASK('W');  
     sim_brk_dflt  = SWMASK('E');   /* default type for BREAK */
 
     return SCPE_OK;
@@ -629,12 +634,12 @@ t_stat cpu_ex (t_value *vptr, t_addr addr, UNIT *uptr, int32 sw)
 
 	if (pa > MAX_MEM_WORDS)
 	    return SCPE_REL;
-	if (pa >= MAX_MEM_WORDS)
+	if (pa >= MEMsize)
 	    return SCPE_NXM;
 	if (vptr != NULL) {
-	    *vptr = M[pa] & DMASK;
+	    *vptr = M[pa];
 	    }
-	// sim_printf("\nAddress at: %#05x contains: %#05x\n", addr, M[pa] & DMASK);
+	// sim_printf("\nAddress at: %#05x contains: %#05x\n", addr, M[pa]);
 	return SCPE_OK;
 }
 
@@ -642,30 +647,59 @@ t_stat cpu_ex (t_value *vptr, t_addr addr, UNIT *uptr, int32 sw)
 t_stat cpu_dep(t_value val, t_addr addr, UNIT * uptr, int32 sw) {
     uint16 pa = addr >> 1;	// The address is given for bytes, but M[] is a 16 bits array
 
-    // sim_printf("\nDeposit: %#05x to: %#05x\n", val & DMASK, addr);
-    if (pa >= MAX_MEM_WORDS)
+    // sim_printf("\nDeposit: %#05x to: %#05x\n", val, addr);
+    if (pa >= MEMsize)
         return SCPE_NXM;
-    M[pa] = val & DMASK;
+    M[pa] = val;
     // sim_printf("\nMemory now contains: %#05x\n", M[pa]);
     return SCPE_OK;
 }
 
 /* Set memory size */
+t_stat cpu_set_size(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+    uint16 i;
+    uint16 old_size;
 
-t_stat cpu_set_size(UNIT * uptr, int32 val, CONST char * cptr, void * desc) {
-    int32 mc = 0;
-    uint32 i;
-    if (val <= 0 || val > MAX_MEM_WORDS || (val & 037777) != 0)
+    old_size = MEMsize;
+
+    /* Validate requested memory size is a multiple of 4096 as Mitra memory comes in 4K increments */
+    if (val <= 0 || val > MAX_MEM_WORDS || (val % 4096) != 0)
         return SCPE_ARG;
-    for (i = val; i < MEMsize; i++)
-        mc = mc | M[i];
-    if (mc != 0 && !get_yn("Really truncate memory [N]?", FALSE))
-        return SCPE_OK;
-    MEMsize = val;
-    for (i = MEMsize; i < MAX_MEM_WORDS;) {
-        M[i] = 0; // M is a 16 bits array
-        i = i + 2 ;
+
+    /* Check whether memory to be removed contains data */
+    if (val < old_size) {
+        for (i = val; i < old_size; i++) {
+            if (M[i] != 0) {
+                if (!get_yn("Really truncate memory [N]?", FALSE))
+                    return SCPE_OK;
+                break;
+            }
         }
+    }
+
+    /* Clear memory that is being removed */
+    if (val < old_size) {
+        for (i = val; i < MAX_MEM_WORDS; i++)
+            {
+            M[i] = 0;
+            MP[i] = FALSE;
+            }
+    }
+
+    /* Initialize newly enabled memory */
+    else if (val > old_size) {
+        for (i = old_size; i < val; i++)
+            {
+            M[i] = 0;
+            MP[i] = FALSE;
+            }
+    }
+
+    /* Update available memory */
+    MEMsize = val;
+    uptr->capac = val * 2;          /* amount of bytes, not words <-- SCP's SHOW / SAVE / RESTORE use this */
+    
     return SCPE_OK;
 }
 
@@ -743,8 +777,46 @@ void inst_hist(uint32 c, uint32 pc, uint32 tp) {
     hst[hst_p].ea = HIST_NOEA;
 }
 
-/* Set history */
+/*
+* CPU modes
+- MC1 : executes the basic instruction set and the coupling functions for peripherals which are connectable to CPU's Minibus only.
+- MC2 : includes the optional instruction set and the coupling functions for peripherals which are connectable to the Minibus of either the CPU or an lOP.
+- MC3 : executes the coupling for peripherals which are connectable to an lOP's Minibus.
+*/
+t_stat cpu_set_type(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+    if (cptr != NULL)                   /* no argument expected */
+        return SCPE_ARG;
+    if (val < MODE_MC1 || val > MODE_MC3)
+        return SCPE_ARG;
 
+    cpu_state.cpu_mode = (uint8)val;
+
+    /* Only MC1 is currently implemented. Warn the operator
+     * instead of silently pretending MC2/MC3 work. */
+    if (val != MODE_MC1)
+        sim_printf("\nCPU: MC%d selected, but only MC1 instruction set is implemented.\n",
+                   val + 1);
+    return SCPE_OK;
+}
+
+t_stat cpu_set_fp(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+    if (cptr != NULL)
+        return SCPE_ARG;
+    if (val)
+        uptr->flags |= UNIT_FP;
+    else
+        uptr->flags &= ~UNIT_FP;
+
+    if (uptr->flags & UNIT_FP)
+        sim_printf("\nCPU: floating point enabled.\n");
+    else
+        sim_printf("\nCPU: floating point disabled.\n");
+    return SCPE_OK;
+}
+
+/* Set history */
 t_stat cpu_set_hist (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
 {
 int32 i, lnt;
@@ -760,14 +832,14 @@ lnt = (int32) get_uint (cptr, 10, HIST_MAX, &r);
 if ((r != SCPE_OK) || (lnt && (lnt < HIST_MIN)))
     return SCPE_ARG;
 hst_p = 0;
-if (sim_switches & SWMASK('M'))
-    hst_exclude = MON_MODE;
-else if (sim_switches & SWMASK('N'))
-    hst_exclude = NML_MODE;
-else if (sim_switches & SWMASK('U'))
-    hst_exclude = USR_MODE;
+if (sim_switches & SWMASK('S'))
+    hst_exclude = MODE_MC1;
+else if (sim_switches & SWMASK('L'))
+    hst_exclude = MODE_MC2;
+else if (sim_switches & SWMASK('X'))
+    hst_exclude = MODE_MC3;
 else
-    hst_exclude = BAD_MODE;
+    hst_exclude = MODE_EXCL;
 if (hst_lnt) {
     free (hst);
     hst_lnt = 0;
@@ -817,5 +889,12 @@ t_stat cpu_show_hist(FILE * st, UNIT * uptr, int32 val, CONST void * desc) {
                 (h->typ >> 4) & 1, h->A, h->E, h->X);
         }
     }
+    return SCPE_OK;
+}
+
+t_stat cpu_show_size(FILE *st, UNIT *uptr,
+                     int32 val, CONST void *desc)
+{
+    fprintf(st, "Memory size: %uK words", MEMsize / 1024);
     return SCPE_OK;
 }
